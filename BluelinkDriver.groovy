@@ -17,18 +17,8 @@
  *  ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
  *
  *  History:
- *  8/14/21 - Initial work.
- *  5/2/25  - Added additional attributes
- *  5/5/25  - Added additional attributes and some EV support
- *  5/10/25 - Added some EV attributes and an EV status HTML attribute
- *  10/18/25 - Fixed EV Start and Stop and added EVBatteryPluggedIn attribute (thx corinuss)
+ *  12/31/25 - (corinuss) Started cleanup work for personal use.  See app for details.
  */
-
-String appVersion()   { return "1.0.5-beta.climate.4" }
-def setVersion() {
-	atomicState.name = "Hyundai Bluelink Driver"
-	atomicState.version = appVersion()
-}
 
 metadata {
 	definition(
@@ -42,6 +32,7 @@ metadata {
 				capability "Actuator"
 				capability "Sensor"
 				capability "Refresh"
+				capability "Lock"
 
 				attribute "NickName", "string"
 				attribute "VIN", "string"
@@ -52,7 +43,7 @@ metadata {
 				attribute "vehicleGeneration", "string"
 				attribute "brandIndicator", "string"
 				attribute "Engine", "string"
-				attribute "DoorLocks", "string"
+				attribute "lock", "string"
 				attribute "Hood", "string"
 				attribute "Trunk", "string"
 				attribute "LastRefreshTime", "string"
@@ -70,8 +61,6 @@ metadata {
 				attribute "statusHtml", "string"
 				attribute "EVstatusHtml", "string"
 
-				command "Lock"
-				command "Unlock"
 				command "Start", [[name: "profile", type: "ENUM", description: "Profile to set options", constraints: ["Summer", "Winter", "Profile3"]] ]
 				command "Stop"
 				command "Location"
@@ -80,12 +69,18 @@ metadata {
 	preferences {
 		section("Driver Options") {
 			input("fullRefresh", "bool",
-					title: "Full refresh - Turn on this option to directly query the vehicle for status instead of using the vehicle's cached status. Warning: Turning on this option will result in status refreshes that can take as long as 2 minutes.",
+					title: "Full refresh",
+					description: "Turn on this option to directly query the vehicle for status instead of using the vehicle's cached status. Warning: Turning on this option will result in status refreshes that can take as long as 2 minutes.",
 					defaultValue: false)
-			}
-			section("Logging") {
-				input "logging", "enum", title: "Log Level", required: false, defaultValue: "INFO", options: ["TRACE", "DEBUG", "INFO", "WARN", "ERROR"]
-			}
+
+			input("htmlStatusAttributes", "bool",
+					title: "Generate HTML status attributes",
+					description: "These can be used for dashboard displays to summarize multiple states in one attribute.",
+					defaultValue: false)
+		}
+		section("Logging") {
+			input "logging", "enum", title: "Log Level", required: false, defaultValue: "INFO", options: ["TRACE", "DEBUG", "INFO", "WARN", "ERROR"]
+		}
 	}
 }
 
@@ -96,14 +91,12 @@ metadata {
 void installed()
 {
 	log("installed() called", "trace")
-	setVersion()
 	fullRefresh = false;
 }
 
 void updated()
 {
 	log("updated() called", "trace")
-	setVersion()
 	initialize()
 }
 
@@ -134,13 +127,13 @@ void refresh()
 	updateHtml()
 }
 
-void Lock()
+void lock()
 {
 	log("Lock called", "trace")
 	parent.Lock(device)
 }
 
-void Unlock()
+void unlock()
 {
 	log("Unlock called", "trace")
 	parent.Unlock(device)
@@ -192,39 +185,47 @@ Map getClimateProfiles()
 ///
 private void updateHtml()
 {
-	Boolean isEV = device.currentValue("isEV") == "true"
-	//regular statusHtml
-	def builder = new StringBuilder()
-	builder << "<table class=\"bldr-tbl\">"
-	String statDoors = device.currentValue("DoorLocks")
-	builder << "<tr><td class=\"bldr-label\" style=\"text-align:left;\">" + "Doors:" + "</td><td class=\"bldr-text\" style=\"text-align:left;padding-left:5px\">" + statDoors + "</td></tr>"
-	String statHood = device.currentValue("Hood")
-	builder << "<tr><td class=\"bldr-label\" style=\"text-align:left;\">" + "Hood:" + "</td><td class=\"bldr-text\" style=\"text-align:left;padding-left:5px\">" + statHood + "</td></tr>"
-	String statTrunk = device.currentValue("Trunk")
-	builder << "<tr><td class=\"bldr-label\" style=\"text-align:left;\">" + "Trunk:" + "</td><td class=\"bldr-text\" style=\"text-align:left;padding-left:5px\">" + statTrunk + "</td></tr>"
-	String statEngine = device.currentValue("Engine")
-	builder << "<tr><td class=\"bldr-label\" style=\"text-align:left;\">" + "Engine:" + "</td><td class=\"bldr-text\" style=\"text-align:left;padding-left:5px\">" + statEngine + "</td></tr>"
-	String statRange = device.currentValue("Range")
-	builder << "<tr><td class=\"bldr-label\" style=\"text-align:left;\">" + "Range:" + "</td><td class=\"bldr-text\" style=\"text-align:left;padding-left:5px\">" + statRange + " miles</td></tr>"
-	builder << "</table>"
-	String newHtml = builder.toString()
-	sendEvent(name:"statusHtml", value: newHtml)
-	//EV stuff
-	if (isEV) 
+	if (settings?.htmlStatusAttributes ?: false)
 	{
-		def builder2 = new StringBuilder()
-		builder2 << "<table class=\"bldr2-tbl\">"
-		String evBattery = device.currentValue("EVBattery")
-		builder2 << "<tr><td class=\"bldr2-label\" style=\"text-align:left;\">" + "Battery:" + "</td><td class=\"bldr2-text\" style=\"text-align:left;padding-left:5px\">" + evBattery + " %" + "</td></tr>"
-		String statPluggedIn = (device.currentValue("EVBatteryPluggedIn") == "true") ? "Yes" : "No"
-		builder2 << "<tr><td class=\"bldr2-label\" style=\"text-align:left;\">" + "Battery Plugged In:" + "</td><td class=\"bldr2-text\" style=\"text-align:left;padding-left:5px\">" + statPluggedIn + "</td></tr>"
-		String statCharging = (device.currentValue("EVBatteryCharging") == "true") ? "Yes" : "No"
-		builder2 << "<tr><td class=\"bldr2-label\" style=\"text-align:left;\">" + "Battery Charging:" + "</td><td class=\"bldr2-text\" style=\"text-align:left;padding-left:5px\">" + statCharging + "</td></tr>"
-		String statEVRange = device.currentValue("EVRange")
-		builder2 << "<tr><td class=\"bldr2-label\" style=\"text-align:left;\">" + " EV Range:" + "</td><td class=\"bldr2-text\" style=\"text-align:left;padding-left:5px\">" + statEVRange + " miles</td></tr>"
-		builder2 << "</table>"
-		String EVHtml = builder2.toString()
-		sendEvent(name:"EVstatusHtml", value: EVHtml)
+		Boolean isEV = device.currentValue("isEV") == "true"
+
+		def builder = new StringBuilder()
+		builder << "<table class=\"bldr-tbl\">"
+		String statDoors = device.currentValue("DoorLocks")
+		builder << "<tr><td class=\"bldr-label\" style=\"text-align:left;\">" + "Doors:" + "</td><td class=\"bldr-text\" style=\"text-align:left;padding-left:5px\">" + statDoors + "</td></tr>"
+		String statHood = device.currentValue("Hood")
+		builder << "<tr><td class=\"bldr-label\" style=\"text-align:left;\">" + "Hood:" + "</td><td class=\"bldr-text\" style=\"text-align:left;padding-left:5px\">" + statHood + "</td></tr>"
+		String statTrunk = device.currentValue("Trunk")
+		builder << "<tr><td class=\"bldr-label\" style=\"text-align:left;\">" + "Trunk:" + "</td><td class=\"bldr-text\" style=\"text-align:left;padding-left:5px\">" + statTrunk + "</td></tr>"
+		String statEngine = device.currentValue("Engine")
+		builder << "<tr><td class=\"bldr-label\" style=\"text-align:left;\">" + "Engine:" + "</td><td class=\"bldr-text\" style=\"text-align:left;padding-left:5px\">" + statEngine + "</td></tr>"
+		String statRange = device.currentValue("Range")
+		builder << "<tr><td class=\"bldr-label\" style=\"text-align:left;\">" + "Range:" + "</td><td class=\"bldr-text\" style=\"text-align:left;padding-left:5px\">" + statRange + " miles</td></tr>"
+		builder << "</table>"
+		String newHtml = builder.toString()
+		sendEvent(name:"statusHtml", value: newHtml)
+
+		if (isEV) 
+		{
+			def builder2 = new StringBuilder()
+			builder2 << "<table class=\"bldr2-tbl\">"
+			String evBattery = device.currentValue("EVBattery")
+			builder2 << "<tr><td class=\"bldr2-label\" style=\"text-align:left;\">" + "Battery:" + "</td><td class=\"bldr2-text\" style=\"text-align:left;padding-left:5px\">" + evBattery + " %" + "</td></tr>"
+			String statPluggedIn = (device.currentValue("EVBatteryPluggedIn") == "true") ? "Yes" : "No"
+			builder2 << "<tr><td class=\"bldr2-label\" style=\"text-align:left;\">" + "Battery Plugged In:" + "</td><td class=\"bldr2-text\" style=\"text-align:left;padding-left:5px\">" + statPluggedIn + "</td></tr>"
+			String statCharging = (device.currentValue("EVBatteryCharging") == "true") ? "Yes" : "No"
+			builder2 << "<tr><td class=\"bldr2-label\" style=\"text-align:left;\">" + "Battery Charging:" + "</td><td class=\"bldr2-text\" style=\"text-align:left;padding-left:5px\">" + statCharging + "</td></tr>"
+			String statEVRange = device.currentValue("EVRange")
+			builder2 << "<tr><td class=\"bldr2-label\" style=\"text-align:left;\">" + " EV Range:" + "</td><td class=\"bldr2-text\" style=\"text-align:left;padding-left:5px\">" + statEVRange + " miles</td></tr>"
+			builder2 << "</table>"
+			String EVHtml = builder2.toString()
+			sendEvent(name:"EVstatusHtml", value: EVHtml)
+		}
+	}
+	else
+	{
+		device.deleteCurrentState("statusHtml")
+		device.deleteCurrentState("EVstatusHtml")
 	}
 }
 

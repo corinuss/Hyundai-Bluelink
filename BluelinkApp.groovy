@@ -16,15 +16,16 @@
  *  ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
  *
  *  History:
- *  8/14/21 - Initial work.
- *  9/17/21 - Add some events
- *  7/20/23 - Bug fix: authorization and token refresh stopped working
- *  5/2/25  - Improve debug logging, add attributes
- *  5/5/25  - Bug fix, add attributes, add some EV support
- *  5/8/25 - Refactoring to make more robust for missing JSON data - v1.04
- *  5/10/25 - Add EVBatteryCharging attribute
- *  10/18/25 - Fixed EV Start and Stop and added EVBatteryPluggedIn attribute (thx corinuss)
-*
+ *  12/31/25 - (corinuss) Started cleanup work for personal use.  No current plans to push this out of this branch.
+ *             * Moved many rarely-changing attributes to Device Data to reduce attribute clutter.
+ *             * Added a device preference to disable generation of HTML status attributes, to reduce attribute clutter.
+ *             * Updated many attribute values to use lower-case, to align with estabilished Hubitat values (on/off, open/closed, etc)
+ *             * Nickname is now the Device name and will syncronize with the nickname the user specifies in the Bluelink app.
+ *             * Tweaked device to support the Lock hubitat capability.
+ *             * Classic climate profiles are now purged after being ported, to clean up app settings.
+ *             * Removed separate device version, since it wasn't working anyways on update.  Will eventually be replaced with
+ *               the app's version.
+ *             TODO: Rename app and device to avoid conflict.  Installing this will currently require a clean install to go back to Tim's app.
  *
  * Special thanks to:
  *
@@ -43,7 +44,7 @@ import groovy.json.JsonOutput
 import org.json.JSONObject
 import groovy.transform.Field
 
-static String appVersion() { return "1.0.7-beta.climate.7" }
+static String appVersion() { return "2.0.0-corinuss.alpha" }
 def setVersion() {
 	if (state.version != appVersion())
 	{
@@ -66,7 +67,7 @@ def setVersion() {
 // Currently, classic profiles are not deleted when migrating, to allow for users to switch back to
 // an older version of the app if there is a problem.  Eventually we'll want to set this to true to
 // delete the settings after the next migration.
-@Field static final DELETE_CLASSIC_CLIMATE_PROFILES = false
+@Field static final DELETE_CLASSIC_CLIMATE_PROFILES = true
 
 definition(
 		name: "Hyundai Bluelink App",
@@ -168,7 +169,7 @@ Map getSanitizedClimateProfileSettings(String profileName, Map climateProfiles, 
 	// saved or a reasonable default if they haven't set this setting yet.
 	def climateProfile = climateProfiles?."${profileName}"
 
-	profileSettings.airCtrl = climateProfile?.airCtrl ?: false
+	profileSettings.airCtrl = climateProfile?.airCtrl ?: true
 	profileSettings.airTemp = climateProfile?.airTemp?.value ?: 70
 	profileSettings.defrost = climateProfile?.defrost ?: false
 
@@ -718,14 +719,16 @@ def getVehicles(Boolean createNewVehicleDevices=false, Boolean retry=false)
 
 				if (childDevice != null) {
 					//populate/update attributes
-					safeSendEvent(childDevice, "NickName", vehicle.vehicleDetails.nickName)
-					safeSendEvent(childDevice, "VIN", vehicle.vehicleDetails.vin)
-					safeSendEvent(childDevice, "RegId", vehicle.vehicleDetails.regid)
+					childDevice.setName(vehicle.vehicleDetails.nickName)
+					updateDeviceData(childDevice, "NickName", vehicle.vehicleDetails.nickName)
+					updateDeviceData(childDevice, "VIN", vehicle.vehicleDetails.vin)
+					updateDeviceData(childDevice, "RegId", vehicle.vehicleDetails.regid)
 					safeSendEvent(childDevice, "Odometer", vehicle.vehicleDetails.odometer)
-					safeSendEvent(childDevice, "Model", vehicle.vehicleDetails.series)
-					safeSendEvent(childDevice, "Trim", vehicle.vehicleDetails.trim)
-					safeSendEvent(childDevice, "vehicleGeneration", vehicle.vehicleDetails.vehicleGeneration)
-					safeSendEvent(childDevice, "brandIndicator", vehicle.vehicleDetails.brandIndicator)
+					updateDeviceData(childDevice, "Model", vehicle.vehicleDetails.series)
+					updateDeviceData(childDevice, "Trim", vehicle.vehicleDetails.trim)
+					updateDeviceData(childDevice, "vehicleGeneration", vehicle.vehicleDetails.vehicleGeneration)
+					updateDeviceData(childDevice, "brandIndicator", vehicle.vehicleDetails.brandIndicator)
+					updateDeviceData(childDevice, "evStatus", vehicle.vehicleDetails.evStatus)
 					safeSendEvent(childDevice, "isEV", vehicle.vehicleDetails.evStatus == "E")  // ICE will be "N"
 
 					cacheClimateCapabilities(childDevice, vehicle.vehicleDetails)
@@ -740,11 +743,6 @@ def getVehicles(Boolean createNewVehicleDevices=false, Boolean retry=false)
 void getVehicleStatus(com.hubitat.app.DeviceWrapper device, Boolean refresh = false, Boolean retry=false)
 {
 	log("getVehicleStatus() called", "trace")
-
-	// TODO - Remove these after gen2hack work has been cleaned up on tester hub.
-	app.removeSetting("sendIms")
-	app.removeSetting("sendUsername")
-	app.removeSetting("sendVin")
 
 	if( !stay_logged_in ) {
 		authorize()
@@ -772,10 +770,10 @@ void getVehicleStatus(com.hubitat.app.DeviceWrapper device, Boolean refresh = fa
 		}
 
 		// Update relevant device attributes
-		safeSendEvent(device, 'Engine', reJson.vehicleStatus.engine, 'On', 'Off')
-		safeSendEvent(device, 'DoorLocks', reJson.vehicleStatus.doorLock, 'Locked', 'Unlocked')
-		safeSendEvent(device, 'Hood', reJson.vehicleStatus.hoodOpen, 'Open', 'Closed')
-		safeSendEvent(device, 'Trunk', reJson.vehicleStatus.trunkOpen, 'Open', 'Closed')
+		safeSendEvent(device, 'Engine', reJson.vehicleStatus.engine, 'on', 'off')
+		safeSendEvent(device, 'lock', reJson.vehicleStatus.doorLock, 'locked', 'unlocked')
+		safeSendEvent(device, 'Hood', reJson.vehicleStatus.hoodOpen, 'open', 'closed')
+		safeSendEvent(device, 'Trunk', reJson.vehicleStatus.trunkOpen, 'open', 'closed')
 		if (reJson.vehicleStatus.dte?.value != null) {
 			safeSendEvent(device, "Range", reJson.vehicleStatus.dte.value)
 		}
@@ -916,12 +914,12 @@ void Start(com.hubitat.app.DeviceWrapper device, String profile, Boolean retry=f
 		}
 	}
 
-	String theCar = device.currentValue("NickName")
+	String theCar = device.getDataValue("NickName")
 
 	def body = [:]
 
 	if (!isEV) {
-		String theVIN = device.currentValue("VIN")
+		String theVIN = device.getDataValue("VIN")
 
 		body.username = user_name
 		body.vin = theVIN
@@ -975,7 +973,7 @@ void Stop(com.hubitat.app.DeviceWrapper device, Boolean retry=false)
 	def params = [ uri: uri, headers: headers, timeout: 10 ]
 	log("Stop ${params}", "debug")
 
-	String theCar = device.currentValue("NickName")
+	String theCar = device.getDataValue("NickName")
 	int reCode = 0
 	try
 	{
@@ -1028,14 +1026,13 @@ void Stop(com.hubitat.app.DeviceWrapper device, Boolean retry=false)
 	// Protection against newer locations.  These seats will probably end up ignored.
 ].withDefault { otherValue -> ["name" : "Unknown$otherValue", "description" : "Unknown$otherValue Seat" ]  }
 
-// Yes, there are two "Off" states, though I don't know why.
-// '0' & '1' are possibly an older simpler version of controls, while 2+ are probably for more complex controls.
-// '0' seems to work for all vehicles, but officially some vehicles say they only support '2'.  So we try to
-// respect whichever option the vehicle prefers.  (See also "getDefaultSeatLevel".)
 @Field static final CLIMATE_SEAT_SETTINGS =
 [
+	// These appear to be legacy simple on/off values
 	0 : "Off",
 	1 : "On",
+
+	// These appear to be the current modern flexible multi-on state values, with its own Off value.
 	2 : "Off",
 	3 : "Cool Low",
 	4 : "Cool Medium",
@@ -1043,6 +1040,7 @@ void Stop(com.hubitat.app.DeviceWrapper device, Boolean retry=false)
 	6 : "Heat Low",
 	7 : "Heat Medium",
 	8 : "Heat High",
+
 	// Protection against newer settings.  This should continue to function even with Unknowns.
 ].withDefault { otherValue -> "Unknown$otherValue" }
 
@@ -1118,12 +1116,12 @@ void cacheClimateCapabilities(com.hubitat.app.DeviceWrapper device, Map vehicleD
 		"seatConfigs" : sanitizeSeatConfigs(vehicleDetails.seatConfigurations?.seatConfigs),
 
 		// Gen 2 EVs don't support setting "igniOnDuration".
-		"igniOnDurationMax" : (device.currentValue("isEV") != "true") || (device.currentValue("vehicleGeneration") != "2")
+		"igniOnDurationMax" : (device.currentValue("isEV") != "true") || (device.getDataValue("vehicleGeneration") != "2")
 	]
 
 	// Different combinations of Gen and isEV have different igniOnDuration limits.
 	// Not technically in vehicleDetails, but simplifies the rest of the code.
-	def vehicleGeneration = (device.currentValue("vehicleGeneration") as Integer) ?: 0
+	def vehicleGeneration = (device.getDataValue("vehicleGeneration") as Integer) ?: 0
 	if (vehicleGeneration >= 3) {
 		log "igniOnDurationMax CLIMATE_IGNIONDURATION_GEN3_MAX", "debug"
 		climateCapabilities.igniOnDurationMax = CLIMATE_IGNIONDURATION_GEN3_MAX
@@ -1253,7 +1251,7 @@ private Boolean LockUnlockHelper(com.hubitat.app.DeviceWrapper device, String ur
 	def uri = global_apiURL + urlSuffix
 	def headers = getDefaultHeaders(device)
 	headers.put('offset', '-5')
-	String theVIN = device.currentValue("VIN")
+	String theVIN = device.getDataValue("VIN")
 	def body = [
 			"userName": user_name,
 			"vin": theVIN
@@ -1308,10 +1306,10 @@ private LinkedHashMap<String, String> getDefaultHeaders(com.hubitat.app.DeviceWr
 
 	LinkedHashMap<String, String> theHeaders = []
 	try {
-		String theVIN = device.currentValue("VIN")
-		String regId = device.currentValue("RegId")
-		String generation = device.currentValue("vehicleGeneration")
-		String brand = device.currentValue("brandIndicator")
+		String theVIN = device.getDataValue("VIN")
+		String regId = device.getDataValue("RegId")
+		String generation = device.getDataValue("vehicleGeneration")
+		String brand = device.getDataValue("brandIndicator")
 		theHeaders = [
 				'access_token' : state.access_token,
 				'client_id'   : client_id,
@@ -1350,8 +1348,7 @@ private com.hubitat.app.ChildDeviceWrapper CreateChildDriver(String Name, String
 				'Hyundai Bluelink Driver',
 				vehicleNetId,
 				[
-						name : "Hyundai Bluelink Driver",
-						label: Name
+						name : Name
 				])
 	}
 	catch (com.hubitat.app.exception.UnknownDeviceTypeException e) {
@@ -1429,6 +1426,18 @@ private void logJsonHelper(String api_call, LinkedHashMap input)
 		String strJson = JsonOutput.prettyPrint(new JSONObject(input).toString())
 		log("${api_call} - reJson: ${strJson}", "debug")
 	}
+}
+
+private Boolean updateDeviceData(com.hubitat.app.DeviceWrapper device, String dataName, def value)
+{
+    def currentState = device.getDataValue(dataName)
+    if (currentState == null || currentState != value)
+    {
+        device.updateDataValue(dataName, value)
+        return (currentState != null)
+    }
+
+    return false
 }
 
 private void safeSendEvent(com.hubitat.app.DeviceWrapper device, String attrib, def val, def valTrue = null, def valFalse = null)
